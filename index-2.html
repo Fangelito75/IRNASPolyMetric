@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>IRNAS PolyMetric - Full</title>
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+  <!-- Leaflet.draw CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css"/>
+
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    #map {
+      position: absolute;
+      top: 0; left: 0; right: 340px; bottom: 0;
+    }
+    #sidebar {
+      position: absolute;
+      top: 0; right: 0; bottom: 0;
+      width: 340px;
+      padding: 12px 16px;
+      background: #fafafa;
+      border-left: 2px solid #e0e0e0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-y: auto;
+    }
+    .logo {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto 8px auto;
+      object-fit: contain;
+    }
+    .panel-title {
+      font-size: 18px;
+      font-weight: 700;
+      color: #1a4aba;
+      margin-bottom: 4px;
+    }
+    .panel-subtitle {
+      font-size: 13px;
+      color: #555;
+      white-space: pre-wrap;
+    }
+    .separator {
+      font-size: 12px;
+      color: #bbb;
+      margin: 6px 0;
+    }
+    #output {
+      font-size: 13px;
+      white-space: pre-wrap;
+      background: #fff;
+      border: 1px solid #e0e0e0;
+      border-radius: 8px;
+      padding: 8px;
+      min-height: 140px;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    button {
+      font-size: 13px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid #ccc;
+      background: #f2f2f2;
+      cursor: pointer;
+    }
+    button:hover { background: #e6e6e6; }
+    #downloadLink {
+      font-size: 12px;
+      margin-top: 4px;
+      color: #999;
+      text-decoration: none;
+    }
+    #downloadLink.ready {
+      color: #1a4aba;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #uploadFile { font-size: 12px; }
+    label.small {
+      font-size: 12px;
+      color: #555;
+    }
+    .legend {
+      background: rgba(255,255,255,0.9);
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid #ccc;
+      font-size: 12px;
+      line-height: 1.4;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+    }
+    .legend-title {
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-bottom: 2px;
+    }
+    .legend-color {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+    }
+    .legend-color.blue { background: blue; }
+    .legend-color.red { background: red; }
+    .legend-line {
+      width: 14px;
+      height: 0;
+      border-top: 2px dashed orange;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div id="sidebar">
+    <img class="logo" src="https://gbif.es/wp-content/uploads/2023/05/Logo-IRNAS.png" alt="IRNAS logo" />
+    <div class="panel-title">IRNAS PolyMetric</div>
+    <div class="panel-subtitle">
+1) Use the polygon tool on the map or load a GeoJSON file.
+2) The app will compute centroid(s), area, perimeter and bounding box.
+3) Use the layer control to show/hide layers. Clicking one will zoom to it.
+4) You can download GeoJSON or Shapefiles.
+    </div>
+
+    <div class="separator">────────────────────────</div>
+
+    <div id="output">Waiting for a polygon...</div>
+
+    <div class="separator">────────────────────────</div>
+
+    <button id="downloadBtn">Create GeoJSON download</button>
+    <a id="downloadLink" href="#" download="irnas_polymetric.geojson">
+      GeoJSON download link will appear here.
+    </a>
+
+    <button id="downloadShpBtn">Download Shapefiles (poly + points)</button>
+
+    <button id="resetBtn">🔄 Start over</button>
+
+    <div class="separator">────────────────────────</div>
+
+    <label class="small" for="uploadFile">Load polygon from GeoJSON:</label>
+    <input type="file" id="uploadFile" accept=".geojson,.json" />
+  </div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Leaflet.draw JS -->
+  <script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+
+  <!-- Turf.js -->
+  <script src="https://unpkg.com/@turf/turf@6.5.0/turf.min.js"></script>
+
+  <!-- shp-write for Shapefile export (via jsDelivr) -->
+  <script src="https://cdn.jsdelivr.net/npm/shp-write@0.4.4/dist/shpwrite.min.js"></script>
+
+  <script>
+    window.addEventListener("error", function(e){
+      console.log("JS Error:", e.message);
+    });
+
+    function toDMS(dec) {
+      var abs = Math.abs(dec);
+      var deg = Math.floor(abs);
+      var minFloat = (abs - deg) * 60;
+      var min = Math.floor(minFloat);
+      var sec = (minFloat - min) * 60;
+      if (dec < 0) deg = -deg;
+      return { deg: deg, min: min, sec: sec };
+    }
+
+    function formatDMS(dec, isLat) {
+      var dms = toDMS(dec);
+      var hemi = isLat ? (dec >= 0 ? "N" : "S") : (dec >= 0 ? "E" : "W");
+      return (
+        Math.abs(dms.deg) +
+        "° " + dms.min +
+        "' " + dms.sec.toFixed(2) +
+        '" ' + hemi
+      );
+    }
+
+    var map = L.map("map").setView([37.4, -5.9], 8);
+
+    var osmLayer = L.tileLayer(
+      "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+      {
+        maxZoom: 19,
+        attribution: "&copy; OpenStreetMap contributors"
+      }
+    ).addTo(map);
+
+    var esriSat = L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      {
+        attribution: "Tiles © Esri"
+      }
+    );
+
+    var terrainLayer = L.tileLayer(
+      "https://stamen-tiles.a.ssl.fastly.net/terrain/{z}/{x}/{y}.jpg",
+      {
+        attribution: "Map tiles by Stamen Design, under CC BY 3.0. Data by OpenStreetMap."
+      }
+    );
+
+    // Feature groups for each geometry type
+    var polygonGroup = L.featureGroup().addTo(map);
+    var centroidGroup = L.featureGroup().addTo(map);
+    var visualCenterGroup = L.featureGroup().addTo(map);
+    var bboxGroup = L.featureGroup().addTo(map);
+
+    var baseLayers = {
+      "OpenStreetMap": osmLayer,
+      "Satellite (Esri)": esriSat,
+      "Terrain": terrainLayer
+    };
+
+    var overlayLayers = {
+      "Polygon": polygonGroup,
+      "Centroid": centroidGroup,
+      "Interior point": visualCenterGroup,
+      "Bounding box": bboxGroup
+    };
+
+    var layersControl = L.control.layers(baseLayers, overlayLayers).addTo(map);
+
+    // Zoom to layer when activated from layer control
+    map.on('overlayadd', function(e) {
+      var layer = e.layer;
+      var bounds;
+      if (layer === polygonGroup && polygonGroup.getLayers().length) {
+        bounds = polygonGroup.getBounds();
+      } else if (layer === centroidGroup && centroidGroup.getLayers().length) {
+        bounds = centroidGroup.getBounds();
+      } else if (layer === visualCenterGroup && visualCenterGroup.getLayers().length) {
+        bounds = visualCenterGroup.getBounds();
+      } else if (layer === bboxGroup && bboxGroup.getLayers().length) {
+        bounds = bboxGroup.getBounds();
+      }
+      if (bounds) {
+        map.fitBounds(bounds, { padding: [20, 20] });
+      }
+    });
+
+    // Legend
+    var legend = L.control({ position: "bottomright" });
+
+    legend.onAdd = function () {
+      var div = L.DomUtil.create("div", "legend");
+      div.innerHTML = `
+        <div class="legend-title">Legend</div>
+        <div class="legend-item">
+          <span class="legend-color blue"></span>
+          <span>Centroid (mathematical)</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-color red"></span>
+          <span>Interior point (visual center)</span>
+        </div>
+        <div class="legend-item">
+          <span class="legend-line"></span>
+          <span>Bounding box</span>
+        </div>
+      `;
+      return div;
+    };
+
+    legend.addTo(map);
+
+    // Drawing tools (use polygonGroup as editable featureGroup, though edit is disabled)
+    var drawControl = new L.Control.Draw({
+      draw: {
+        polygon: true,
+        polyline: false,
+        circle: false,
+        rectangle: false,
+        marker: false,
+        circlemarker: false
+      },
+      edit: {
+        featureGroup: polygonGroup,
+        edit: false,
+        remove: false
+      }
+    });
+    map.addControl(drawControl);
+
+    var polygonLayer = null;
+    var centroidMarker = null;
+    var visualCenterMarker = null;
+    var bboxLayer = null;
+    var lastGeoJSONFeature = null;
+
+    var outputEl = document.getElementById("output");
+    var downloadBtn = document.getElementById("downloadBtn");
+    var downloadLink = document.getElementById("downloadLink");
+    var downloadShpBtn = document.getElementById("downloadShpBtn");
+    var resetBtn = document.getElementById("resetBtn");
+    var uploadFileInput = document.getElementById("uploadFile");
+
+    function processPolygonFeature(geojsonFeature) {
+      if (!geojsonFeature || !geojsonFeature.geometry || !geojsonFeature.geometry.type) {
+        outputEl.textContent = "Invalid GeoJSON feature.";
+        return;
+      }
+
+      var geomType = geojsonFeature.geometry.type;
+      if (geomType !== "Polygon" && geomType !== "MultiPolygon") {
+        outputEl.textContent = "The feature is not a polygon.";
+        return;
+      }
+
+      polygonGroup.clearLayers();
+      centroidGroup.clearLayers();
+      visualCenterGroup.clearLayers();
+      bboxGroup.clearLayers();
+
+      polygonLayer = L.geoJSON(geojsonFeature).addTo(polygonGroup);
+      // store single-layer GeoJSON
+      var layers = polygonLayer.getLayers ? polygonLayer.getLayers() : [polygonLayer];
+      if (layers.length > 0) {
+        lastGeoJSONFeature = layers[0].toGeoJSON();
+      } else {
+        lastGeoJSONFeature = polygonLayer.toGeoJSON();
+      }
+
+      var centroid = turf.centroid(lastGeoJSONFeature);
+      var visualCenter = turf.centerOfMass(lastGeoJSONFeature);
+
+      var centroidCoords = centroid.geometry.coordinates;
+      var visualCoords = visualCenter.geometry.coordinates;
+
+      centroidMarker = L.circleMarker(
+        [centroidCoords[1], centroidCoords[0]],
+        { radius: 6, color: "blue", fillColor: "blue", fillOpacity: 0.8 }
+      ).addTo(centroidGroup);
+
+      visualCenterMarker = L.circleMarker(
+        [visualCoords[1], visualCoords[0]],
+        { radius: 6, color: "red", fillColor: "red", fillOpacity: 0.8 }
+      ).addTo(visualCenterGroup);
+
+      var bbox = turf.bbox(lastGeoJSONFeature);
+      var bboxPoly = turf.bboxPolygon(bbox);
+      bboxLayer = L.geoJSON(bboxPoly, {
+        style: {
+          color: "orange",
+          weight: 2,
+          dashArray: "4,4",
+          fill: false
+        }
+      }).addTo(bboxGroup);
+
+      if (polygonGroup.getLayers().length) {
+        map.fitBounds(polygonGroup.getBounds(), { padding: [20, 20] });
+      }
+
+      var area_m2 = turf.area(lastGeoJSONFeature);
+      var area_km2 = area_m2 / 1e6;
+      var area_ha = area_m2 / 1e4;
+      var perimeter_km = turf.length(lastGeoJSONFeature, { units: "kilometers" });
+
+      var lonC = centroidCoords[0], latC = centroidCoords[1];
+      var lonV = visualCoords[0], latV = visualCoords[1];
+
+      var lonC_DMS = formatDMS(lonC, false);
+      var latC_DMS = formatDMS(latC, true);
+      var lonV_DMS = formatDMS(lonV, false);
+      var latV_DMS = formatDMS(latV, true);
+
+      var minLon = bbox[0], minLat = bbox[1], maxLon = bbox[2], maxLat = bbox[3];
+
+      outputEl.textContent =
+        "🌐 Centroid & Interior Point\n\n" +
+        "🔸 Centroid (mathematical)\n" +
+        "   • Lon (dec): " + lonC.toFixed(6) + "\n" +
+        "   • Lat (dec): " + latC.toFixed(6) + "\n" +
+        "   • Lon (DMS): " + lonC_DMS + "\n" +
+        "   • Lat (DMS): " + latC_DMS + "\n\n" +
+        "🔸 Interior point (visual center)\n" +
+        "   • Lon (dec): " + lonV.toFixed(6) + "\n" +
+        "   • Lat (dec): " + latV.toFixed(6) + "\n" +
+        "   • Lon (DMS): " + lonV_DMS + "\n" +
+        "   • Lat (DMS): " + latV_DMS + "\n\n" +
+        "📏 Area & Perimeter\n" +
+        "   • Area: " + area_km2.toFixed(3) + " km² (" + area_ha.toFixed(2) + " ha)\n" +
+        "   • Perimeter: " + perimeter_km.toFixed(3) + " km\n\n" +
+        "📦 Bounding box (min / max)\n" +
+        "   • Min lon: " + minLon.toFixed(6) + "\n" +
+        "   • Min lat: " + minLat.toFixed(6) + "\n" +
+        "   • Max lon: " + maxLon.toFixed(6) + "\n" +
+        "   • Max lat: " + maxLat.toFixed(6);
+
+      downloadLink.textContent = "GeoJSON download link will appear here.";
+      downloadLink.classList.remove("ready");
+      downloadLink.removeAttribute("href");
+    }
+
+    map.on(L.Draw.Event.CREATED, function (e) {
+      var layer = e.layer;
+      var geojson = layer.toGeoJSON();
+      processPolygonFeature(geojson);
+    });
+
+    downloadBtn.addEventListener("click", function () {
+      if (!lastGeoJSONFeature || !centroidMarker || !visualCenterMarker) {
+        outputEl.textContent = "Please draw or load a polygon first.";
+        return;
+      }
+
+      var polyFeature = JSON.parse(JSON.stringify(lastGeoJSONFeature));
+      if (!polyFeature.properties) polyFeature.properties = {};
+      polyFeature.properties.type = "polygon";
+
+      var centroidGeo = centroidMarker.toGeoJSON();
+      centroidGeo.properties = {
+        type: "centroid",
+        lon: centroidGeo.geometry.coordinates[0],
+        lat: centroidGeo.geometry.coordinates[1]
+      };
+
+      var visualGeo = visualCenterMarker.toGeoJSON();
+      visualGeo.properties = {
+        type: "visual_center",
+        lon: visualGeo.geometry.coordinates[0],
+        lat: visualGeo.geometry.coordinates[1]
+      };
+
+      var featureCollection = {
+        type: "FeatureCollection",
+        features: [polyFeature, centroidGeo, visualGeo]
+      };
+
+      var blob = new Blob([JSON.stringify(featureCollection)], {
+        type: "application/geo+json"
+      });
+      var url = URL.createObjectURL(blob);
+
+      downloadLink.href = url;
+      downloadLink.download = "irnas_polymetric.geojson";
+      downloadLink.textContent = "⬇️ Click here to download GeoJSON";
+      downloadLink.classList.add("ready");
+    });
+
+    downloadShpBtn.addEventListener("click", function () {
+      if (!lastGeoJSONFeature || !centroidMarker || !visualCenterMarker) {
+        outputEl.textContent = "Please draw or load a polygon first.";
+        return;
+      }
+      if (typeof window.shpwrite === "undefined") {
+        console.error("shp-write failed to load.");
+        outputEl.textContent = "❌ Error: shp-write could not be loaded. Check your internet connection or CDN.";
+        return;
+      }
+
+      var polyFeature = JSON.parse(JSON.stringify(lastGeoJSONFeature));
+      if (!polyFeature.properties) polyFeature.properties = {};
+      polyFeature.properties.type = "polygon";
+
+      var centroidGeo = centroidMarker.toGeoJSON();
+      centroidGeo.properties = {
+        type: "centroid",
+        lon: centroidGeo.geometry.coordinates[0],
+        lat: centroidGeo.geometry.coordinates[1]
+      };
+
+      var visualGeo = visualCenterMarker.toGeoJSON();
+      visualGeo.properties = {
+        type: "visual_center",
+        lon: visualGeo.geometry.coordinates[0],
+        lat: visualGeo.geometry.coordinates[1]
+      };
+
+      var polyFC = { type: "FeatureCollection", features: [polyFeature] };
+      var pointsFC = { type: "FeatureCollection", features: [centroidGeo, visualGeo] };
+
+      window.shpwrite.download("irnas_polymetric_polygons", polyFC);
+      window.shpwrite.download("irnas_polymetric_points", pointsFC);
+    });
+
+    resetBtn.addEventListener("click", function () {
+      polygonGroup.clearLayers();
+      centroidGroup.clearLayers();
+      visualCenterGroup.clearLayers();
+      bboxGroup.clearLayers();
+      polygonLayer = null;
+      lastGeoJSONFeature = null;
+
+      outputEl.textContent = "Waiting for a polygon...";
+      downloadLink.textContent = "GeoJSON download link will appear here.";
+      downloadLink.classList.remove("ready");
+      downloadLink.removeAttribute("href");
+    });
+
+    uploadFileInput.addEventListener("change", function (evt) {
+      var file = evt.target.files[0];
+      if (!file) return;
+      var reader = new FileReader();
+      reader.onload = function (e) {
+        try {
+          var data = JSON.parse(e.target.result);
+          var feature = null;
+          if (data.type === "FeatureCollection" && data.features && data.features.length > 0) {
+            for (var i = 0; i < data.features.length; i++) {
+              var f = data.features[i];
+              if (f.geometry && (f.geometry.type === "Polygon" || f.geometry.type === "MultiPolygon")) {
+                feature = f;
+                break;
+              }
+            }
+          } else if (data.type === "Feature" && data.geometry) {
+            feature = data;
+          } else if (data.type === "Polygon" || data.type === "MultiPolygon") {
+            feature = { type: "Feature", properties: {}, geometry: data };
+          }
+          if (!feature) {
+            outputEl.textContent = "No polygon found in the GeoJSON file.";
+            return;
+          }
+          processPolygonFeature(feature);
+        } catch (err) {
+          console.error(err);
+          outputEl.textContent = "Error reading GeoJSON file.";
+        }
+      };
+      reader.readAsText(file);
+    });
+  </script>
+</body>
+</html>
